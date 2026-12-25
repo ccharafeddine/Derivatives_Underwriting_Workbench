@@ -25,12 +25,14 @@ from PySide6.QtWidgets import (
 )
 
 from duw.domain.results import AnalysisResults, CollateralResult
+from duw.pipeline.orchestrator import Orchestrator, RunConfig
 from duw.risk.collateral import (
     CSA,
     collateral_model_note,
     compute_collateral,
     effective_fx_haircut,
 )
+from duw.risk.cva import compute_collateralized_cva
 from duw.risk.exposure import reporting_currency
 from duw.ui.help import control_help
 from duw.ui.widgets.analytics_panel import side_panel
@@ -60,6 +62,7 @@ class CollateralTab(QWidget):
         self._cube = None
         self._grid: tuple[float, ...] = ()
         self._exposure_currency = ""
+        self._results: AnalysisResults | None = None
 
         self.threshold = _amount_spin(250_000.0)
         self.mta = _amount_spin(50_000.0)
@@ -124,6 +127,7 @@ class CollateralTab(QWidget):
 
     def set_results(self, results: AnalysisResults) -> None:
         """Store the cube/grid and render collateral for the current CSA."""
+        self._results = results
         self._cube = results.net_mtm_cube
         self._exposure_currency = reporting_currency(results.netting_set)
         self._grid = (
@@ -189,8 +193,62 @@ class CollateralTab(QWidget):
                     f"{applied:.0%}" if applied else "not applied",
                 )
             )
+        rows.extend(self._cva_rows())
         self.table.set_metrics(rows)
         self.commentary.setText(self._commentary(collateral, reduction))
+
+    def _cva_rows(self) -> list[tuple[str, str]]:
+        """Uncollateralized vs collateralized CVA under the CSA on screen.
+
+        Priced on the stored cube with the run's own discount curve, survival
+        curve, LGD and wrong-way tilt, so the only difference between the two
+        figures is the collateral from the CSA inputs.
+        """
+        results = self._results
+        if (
+            results is None
+            or self._cube is None
+            or not self._grid
+            or results.counterparty is None
+            or results.credit_profile is None
+            or results.snapshot is None
+            or results.netting_set is None
+        ):
+            return []
+        try:
+            fields = RunConfig.__dataclass_fields__
+            cfg = RunConfig(
+                **{
+                    key: value
+                    for key, value in results.run_config.items()
+                    if key in fields
+                }
+            )
+            discount, survival, lgd = Orchestrator(cfg).cva_credit_inputs(
+                cfg,
+                results.counterparty,
+                results.credit_profile,
+                results.snapshot,
+                results.netting_set,
+            )
+            uncollat, collat = compute_collateralized_cva(
+                self._cube,
+                self._grid,
+                self.current_csa(),
+                discount,
+                survival,
+                lgd,
+                wwr_correlation=cfg.wwr_correlation,
+                exposure_currency=self._exposure_currency,
+            )
+        except (KeyError, ValueError, TypeError):
+            return []
+        reduction = 1.0 - collat / uncollat if uncollat > 0.0 else float("nan")
+        return [
+            ("CVA uncollateralized", _money(uncollat)),
+            ("CVA collateralized", _money(collat)),
+            ("CVA reduction", "—" if math.isnan(reduction) else f"{reduction:.0%}"),
+        ]
 
     def _commentary(self, collateral: CollateralResult, reduction: float) -> str:
         note = collateral_model_note(

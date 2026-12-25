@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from math import log
 from pathlib import Path
 
@@ -36,6 +36,7 @@ from duw.reports.memo import write_memo_html
 from duw.risk.collateral import CSA, compute_collateral
 from duw.risk.cva import (
     compute_bcva,
+    compute_collateralized_cva,
     constant_hazard_survival,
     expected_exposures_from_cube,
     wrong_way_adjusted_ee,
@@ -198,6 +199,12 @@ class Orchestrator:
         results.cva = self._compute_cva(
             cfg, counterparty, profile, snapshot, proposed_set, cube, grid
         )
+        results.cva = replace(
+            results.cva,
+            collateralized_cva=self._collateralized_cva(
+                cfg, counterparty, profile, snapshot, proposed_set, cube, grid, csa
+            ),
+        )
         results.log(
             f"CVA {results.cva.cva:,.0f}, DVA {results.cva.dva:,.0f}, "
             f"BCVA {results.cva.bcva:,.0f}"
@@ -264,23 +271,11 @@ class Orchestrator:
         cube,
         grid,
     ):
-        ccy = self._reporting_currency(netting_set)
-        try:
-            discount_curve = DiscountCurve.from_yield_curve(snapshot.curve(ccy))
-        except KeyError:
-            discount_curve = DiscountCurve.from_yield_curve(
-                next(iter(snapshot.discount_curves.values()))
-            )
-
         # Counterparty survival: from its CDS curve if it trades, else from the
         # assessed PD term structure via cumulative hazard.
-        if counterparty.cds_issuer in snapshot.credit_curves:
-            credit_curve = snapshot.credit(counterparty.cds_issuer)
-            cp_survival = SurvivalCurve.bootstrap(credit_curve)
-            cp_lgd = 1.0 - credit_curve.recovery_rate
-        else:
-            cp_survival = self._survival_from_profile(profile, cfg)
-            cp_lgd = cfg.lgd
+        discount_curve, cp_survival, cp_lgd = self.cva_credit_inputs(
+            cfg, counterparty, profile, snapshot, netting_set
+        )
 
         own_survival = None
         own_lgd = 0.0
@@ -304,6 +299,63 @@ class Orchestrator:
             funding_spread=cfg.funding_spread,
             wwr_correlation=cfg.wwr_correlation,
         )
+
+    def _collateralized_cva(
+        self,
+        cfg: RunConfig,
+        counterparty: Counterparty,
+        profile: CreditProfile,
+        snapshot: MarketSnapshot,
+        netting_set: NettingSet,
+        cube,
+        grid,
+        csa: CSA,
+    ) -> float:
+        """CVA on the exposure left after ``csa``, on the same credit inputs.
+
+        Uses the same discount curve, counterparty survival curve, LGD and
+        wrong-way tilt as the uncollateralized CVA, so the two differ only by
+        the collateral.
+        """
+        discount_curve, cp_survival, cp_lgd = self.cva_credit_inputs(
+            cfg, counterparty, profile, snapshot, netting_set
+        )
+        _, collateralized = compute_collateralized_cva(
+            cube,
+            grid,
+            csa,
+            discount_curve,
+            cp_survival,
+            cp_lgd,
+            wwr_correlation=cfg.wwr_correlation,
+            exposure_currency=self._reporting_currency(netting_set),
+        )
+        return collateralized
+
+    def cva_credit_inputs(
+        self,
+        cfg: RunConfig,
+        counterparty: Counterparty,
+        profile: CreditProfile,
+        snapshot: MarketSnapshot,
+        netting_set: NettingSet,
+    ) -> tuple[DiscountCurve, SurvivalCurve, float]:
+        """Discount curve, counterparty survival curve and LGD used for CVA."""
+        ccy = self._reporting_currency(netting_set)
+        try:
+            discount_curve = DiscountCurve.from_yield_curve(snapshot.curve(ccy))
+        except KeyError:
+            discount_curve = DiscountCurve.from_yield_curve(
+                next(iter(snapshot.discount_curves.values()))
+            )
+        if counterparty.cds_issuer in snapshot.credit_curves:
+            credit_curve = snapshot.credit(counterparty.cds_issuer)
+            return (
+                discount_curve,
+                SurvivalCurve.bootstrap(credit_curve),
+                1.0 - credit_curve.recovery_rate,
+            )
+        return discount_curve, self._survival_from_profile(profile, cfg), cfg.lgd
 
     @staticmethod
     def _survival_from_profile(profile: CreditProfile, cfg: RunConfig) -> SurvivalCurve:

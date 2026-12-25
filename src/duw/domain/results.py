@@ -91,6 +91,10 @@ class CVAResult:
     wwr_correlation: float = 0.0
     time_grid: tuple[float, ...] = field(default_factory=tuple)
     contributions: tuple[float, ...] = field(default_factory=tuple)
+    # CVA priced on the exposure left after the run's CSA. Equal to ``cva``
+    # when the run has no CSA. ``cva`` itself stays uncollateralized, which is
+    # what the scenario scoring expects.
+    collateralized_cva: float = nan
 
 
 @dataclass(frozen=True)

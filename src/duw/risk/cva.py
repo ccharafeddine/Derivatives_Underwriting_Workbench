@@ -31,6 +31,7 @@ import numpy as np
 from duw.domain.market import CreditCurve
 from duw.domain.results import CVAResult
 from duw.pricing.curves import DiscountCurve, SurvivalCurve
+from duw.risk.collateral import CSA, apply_csa
 
 # Standard tenors (years) for building a flat own-credit survival curve.
 _OWN_CURVE_TENORS: tuple[float, ...] = (0.5, 1.0, 2.0, 3.0, 5.0, 7.0, 10.0)
@@ -200,3 +201,39 @@ def compute_bcva(
         time_grid=tuple(float(t) for t in time_grid),
         contributions=tuple(float(c) for c in cva_contrib),
     )
+
+
+def compute_collateralized_cva(
+    cube: np.ndarray,
+    time_grid: tuple[float, ...],
+    csa: CSA,
+    discount_curve: DiscountCurve,
+    survival: SurvivalCurve,
+    lgd: float,
+    *,
+    wwr_correlation: float = 0.0,
+    exposure_currency: str = "",
+) -> tuple[float, float]:
+    """Uncollateralized and collateralized CVA for one netting set.
+
+    The pipeline's CVA is priced on the uncollateralized expected-exposure
+    profile, so it does not change when a CSA is added. The credit charge a
+    desk actually carries is on the exposure left after collateral, so this
+    returns both figures: the uncollateralized CVA (identical to
+    :func:`compute_cva` on the cube's wrong-way-adjusted EE) and the CVA priced
+    on the expected exposure of the collateralized cube from
+    :func:`~duw.risk.collateral.apply_csa`, with the same wrong-way tilt,
+    survival curve, LGD and discounting.
+
+    Collateral only lowers exposure, so the collateralized CVA never exceeds
+    the uncollateralized one. With an open CSA (a threshold nothing reaches and
+    no initial margin) the two are equal.
+    """
+    uncollat_ee = wrong_way_adjusted_ee(cube, wwr_correlation)
+    uncollat, _ = compute_cva(time_grid, uncollat_ee, discount_curve, survival, lgd)
+    collateralized = apply_csa(
+        cube, time_grid, csa, exposure_currency=exposure_currency
+    )
+    collat_ee = wrong_way_adjusted_ee(collateralized, wwr_correlation)
+    collat, _ = compute_cva(time_grid, collat_ee, discount_curve, survival, lgd)
+    return float(uncollat), float(collat)
