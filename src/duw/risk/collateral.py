@@ -72,16 +72,42 @@ class CSA:
     fx_haircut: float = 0.0
 
 
+#: Fixed seed for the Brownian-bridge noise in the MPoR lag, so a given cube and
+#: CSA always produce the same collateralized exposure.
+MPOR_BRIDGE_SEED = 20240101
+
+
 def _lagged_values(
-    cube: np.ndarray, time_grid: tuple[float, ...], delta: float
+    cube: np.ndarray,
+    time_grid: tuple[float, ...],
+    delta: float,
+    *,
+    bridge: bool = True,
+    seed: int = MPOR_BRIDGE_SEED,
 ) -> np.ndarray:
     """Return the netting-set value at ``t_k - delta`` for every node.
 
-    Linear interpolation along the time axis; queries at or before ``t_0`` take
-    the initial value (all paths share the deterministic ``t_0`` column).
+    The lag date usually falls between two simulated dates. Reading the value
+    there by straight-line interpolation between the bracketing dates removes
+    most of the move that happens inside the margin period of risk: on a grid
+    step ``h`` the interpolated value keeps only about ``delta / h`` of the
+    variance of a genuine ``delta``-long move. Collateralized exposure then
+    shrinks as the grid gets coarser, which is backwards.
+
+    With ``bridge=True`` (the default) the lagged value is instead drawn from a
+    Brownian bridge pinned to the two bracketing simulated values: the linear
+    interpolant plus zero-mean Gaussian noise with variance
+    ``w (1 - w) h sigma_j**2``, where ``sigma_j**2`` is the cross-path variance
+    of the change in netting-set value over that step, divided by the step.
+    The noise is independent of the path's own endpoints, as a bridge requires.
+    When the lag date lands on a simulated date the value is exact either way.
+    Queries at or before ``t_0`` take the initial value (all paths share the
+    deterministic ``t_0`` column). ``bridge=False`` restores plain linear
+    interpolation, which is only useful for comparison.
     """
     grid = np.asarray(time_grid, dtype=float)
-    lag = np.empty_like(cube)
+    lag = np.empty_like(cube, dtype=float)
+    rng = np.random.default_rng(seed) if bridge else None
     for k, t in enumerate(grid):
         tl = t - delta
         if tl <= grid[0]:
@@ -92,6 +118,12 @@ def _lagged_values(
         span = grid[j + 1] - grid[j]
         w = 0.0 if span <= 0 else (tl - grid[j]) / span
         lag[:, k] = (1.0 - w) * cube[:, j] + w * cube[:, j + 1]
+        if rng is not None and 0.0 < w < 1.0 and span > 0.0:
+            increments = cube[:, j + 1] - cube[:, j]
+            rate = float(np.var(increments)) / span
+            sd = np.sqrt(max(w * (1.0 - w) * span * rate, 0.0))
+            if sd > 0.0:
+                lag[:, k] += sd * rng.standard_normal(cube.shape[0])
     return lag
 
 

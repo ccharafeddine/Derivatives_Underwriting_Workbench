@@ -151,6 +151,11 @@ CAMPAIGN = Campaign(
                 "A payer swap moves into the money as rates rise, growing the "
                 "exposure on exactly the name whose credit is deteriorating."
             ),
+            # With the margin-period gap risk kept on the coarse scenario grid
+            # (Brownian-bridge MPoR lag), blanket collateral leaves less
+            # exposure removed and scores 0.62 of best play here, up from 0.56.
+            # 0.65 keeps "collateralize everything" short of clearing the stage.
+            pass_ratio=0.65,
         ),
         CampaignStage(
             scenario_name="rates_rally_default",
