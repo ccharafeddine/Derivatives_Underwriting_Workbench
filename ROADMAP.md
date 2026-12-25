@@ -98,11 +98,21 @@ tests and green CI, released as **v1.1.0**.
    margin period of risk and limit are dials that re-price the deal as they
    move, with the exposure profile and consequence table responding before the
    decision is committed.
-6. **v1.1.0 release** — version bumped to 1.1.0, README and About brought up to
-   date with fresh screenshots, and `--selftest` green from source (peak PFE
-   540,767, unchanged from v1.0.0). Still to do: rebuild the packaged bundle per
-   `PACKAGING.md`, verify it with `--selftest` and a GUI launch, and cut the
-   GitHub Release so the in-app update check reports correctly.
+6. **v1.1.0 release** ✅ — version bumped to 1.1.0, README and About brought up
+   to date with fresh screenshots, and `--selftest` green from source (peak PFE
+   540,767, unchanged from v1.0.0).
+
+## v1.1.1 — shipped
+
+Exposure, CVA and collateral fixes, listed in [CHANGELOG.md](CHANGELOG.md).
+A reproducible build is documented in
+[PACKAGING.md](PACKAGING.md). Building the bundle showed that `duw.spec` dropped every
+campaign scenario, because `data/*.json` does not recurse into
+`data/scenarios/`; the spec now collects `data/scenarios/*.json`, and
+`--selftest` loads every campaign scenario and fails if any is missing
+(campaign 17/17 stages). Still to do: publish GitHub Releases for v1.1.0 and
+v1.1.1, so the in-app update check reports them. The latest published release
+is v1.0.0.
 
 ## Beyond v1.1.0
 
